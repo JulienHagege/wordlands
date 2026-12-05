@@ -540,6 +540,8 @@ function paintStats(){
   const h=Quiz.run?Quiz.run.hearts:5,max=5;let s='';for(let i=0;i<max;i++)s+=`<span class="${i<h?'':'off'}">♥</span>`;$('#hearts').innerHTML=s;
 }
 const HINT_COST=5;
+/* A perfect run earns a medal and +20 coins only from PERFECT_MIN words up, and never at the Scribe's Desk (balance 2026-12-05). */
+const PERFECT_MIN=8;
 function spendRubies(n){const have=S.profile.rubies||0;const cost=Math.min(n,have);S.profile.rubies=have-cost;Store.meta('profile');paintStats();if(cost>0)gain(-cost);return cost}
 function rankUp(before){const now=rank(earnedTotal()).name;if(now===before)return;const i=RANKS.findIndex(x=>x[1]===now);
   setTimeout(()=>{FX.burst(160,true);Sfx.play(SOUNDS.coins,.3);toast('🎖️ New rank: '+now+'! ('+(i+1)+' of '+RANKS.length+')')},900)}
@@ -650,6 +652,8 @@ const Learn={ws:[],i:0,di:0,marks:{},
    progress.spell = {flag, n (slips so far), typos (last 5 distinct), ok (correct spellings in a row since), last}.
    The flag clears after 2 correct spellings in a row (Scribe's Desk or a first-try answer anywhere). ---------- */
 const isTypo=(typed,target)=>typed!==target&&lev(typed,target)<=Math.max(1,Math.round(target.length/4));
+/* A slip of the finger (stray space, comma, apostrophe) is not a spelling mistake: it does not send the word to the Scribe's Desk. */
+const isSlip=(typed,target)=>typed.replace(/[^a-z]/g,'')===target.replace(/[^a-z]/g,'');
 const spellWords=()=>readyWords(Object.values(S.words)).filter(w=>S.progress[w.id]?.spell?.flag);
 function recordSpell(p,q,correct){
   const sp=Object.assign({flag:false,n:0,typos:[],ok:0},p.spell||{});
@@ -783,19 +787,21 @@ const Quiz={run:null,
       const first=q.attempts===0&&!q.revealed&&!q.hints;
       /* Pay depends on how well the word is already known: new or missed words pay 10, mastered words pay 1. */
       const lvl0=Math.min(5,(S.progress[w.id]&&S.progress[w.id].box)||0);const base=[10,8,6,4,2,1][lvl0];
-      const earned=(q.revealed||r.hearts===0)?0:Math.max(1,Math.round(base*[1,.5,.25][Math.min(2,q.attempts)]))*(r.ganon?2:1);
+      /* Balance 2026-12-05: the Scribe's Desk pays a flat 3 coins (1 after a retry) and +5 when a word is signed off, never a streak bonus or a medal. */
+      const earned=(q.revealed||r.hearts===0)?0:r.mode==='spell'?(first?3:1):Math.max(1,Math.round(base*[1,.5,.25][Math.min(2,q.attempts)]))*(r.ganon?2:1);
       if(r.ganon){r.hp=Math.max(0,r.hp-1);const hb=$('#bossHp'),hn=$('#bossN');if(hb)hb.style.width=Math.round(100*r.hp/r.queue.length)+'%';if(hn)hn.textContent=r.hp}
       fb.className='feedback ok';fb.textContent=q.revealed?'Copied! It will come back in Revisit.':pick(first?['Perfect!','Well done!','Excellent!','Yes!','A true Sage!']:['That\'s it!','Got it!','Nice one!']);
       $('#reveal').innerHTML=`<b>${esc(w.word)}</b>${(w.fr||[]).length?` · ${esc(w.fr[0])}`:''}`;
       this.paintSlots();
       r.streak=first?r.streak+1:(q.hints&&!q.attempts&&!q.revealed?r.streak:0);r.best=Math.max(r.best||0,r.streak);if(r.streak>(S.profile.bestStreak||0)){S.profile.bestStreak=r.streak}
-      let bonus=0;if(first&&r.streak>0&&r.streak%5===0){bonus=5;toast('Streak of '+r.streak+'! +5 coins')}
+      let bonus=0;if(first&&r.mode!=='spell'&&r.streak>0&&r.streak%5===0){bonus=5;toast('Streak of '+r.streak+'! +5 coins')}
       if(first)r.firstTry++;r.rubies+=earned+bonus;addRubies(earned+bonus);if(first)FX.burst(50);
       r.results[r.i]={first,revealed:q.revealed,attempts:q.attempts,hints:q.hints,typo:q.typos.length>0};
       const p=Object.assign({wordId:w.id,seen:0,ok:0,ko:0,box:0},S.progress[w.id]||{});
       /* The Scribe's Desk only trains spelling: it leaves the meaning level (box) alone. */
       if(r.mode!=='spell'){p.seen++;if(first){p.ok++;p.box=Math.min(5,(p.box||0)+1);p.flag=false}else if(q.revealed){p.ko++;p.box=0;p.flag=true}else{p.box=Math.max(0,(p.box||0))}}
-      recordSpell(p,q,first);
+      const wasFlag=!!(p.spell&&p.spell.flag);recordSpell(p,q,first);
+      if(r.mode==='spell'&&wasFlag&&!p.spell.flag){r.rubies+=5;addRubies(5);toast('Signed off! +5 coins')}
       p.last=today();if(q.cue.type==='def')p.lastDef=q.cue.idx;Store.set('progress',w.id,p);
       if(!q.revealed)Sfx.play(this.sfx&&this.sfx.ok,.3);setTimeout(()=>Voice.say(w,'word',w.word,{rate:0.85}),q.revealed?0:650);
       setTimeout(()=>{r.i++;this.next();render()},first?1800:2300);
@@ -803,17 +809,17 @@ const Quiz={run:null,
     }
     q.attempts++;ans.classList.remove('ko');void ans.offsetWidth;ans.classList.add('ko');if(!q.revealed&&q.attempts<3)Sfx.play(this.sfx&&this.sfx.ko,.25);
     if(q.revealed){hint.textContent='Copy the word shown, letter by letter.';this.paintSlots(typed);ans.select();return}
-    const close=isTypo(typed,target);if(close)q.typos.push(typed);
+    const close=isTypo(typed,target);if(close&&!isSlip(typed,target))q.typos.push(typed);
     if(q.attempts===1){q.slots=true;q.hintMsg=close?'Almost! Check the spelling. Letters in the right place are shown.':'Not yet. Here is the number of letters.';hint.textContent=q.hintMsg;this.paintSlots(typed)}
     else if(q.attempts===2){q.showText=true;if(q.cue.type==='spell'){q.hint=Math.max(q.hint,2);this.paintHintBtn()}q.hintMsg=close?'So close! Last try before the word is shown.':'Read it this time. Last try before the word is shown.';hint.textContent=q.hintMsg;const ct=$('#cueText');ct.classList.remove('hidden-text');ct.textContent=q.cue.text;this.paintSlots(typed)}
     else{this.reveal('The word was:');return}
     ans.select();
   },
   summary(){
-    const r=this.run;const n=r.queue.length;const perfect=!r.defeat&&r.firstTry===n&&n>0;r.perfect=perfect;const v=this.place();
+    const r=this.run;const n=r.queue.length;const perfect=!r.defeat&&r.firstTry===n&&n>0;r.perfect=perfect;const v=this.place();const medalOk=perfect&&r.mode!=='spell'&&n>=PERFECT_MIN;
     if(!r.counted){r.counted=true;S.profile.runs=(S.profile.runs||0)+1;let bonus=0;
       if(r.ganon){if(!r.defeat){bonus=perfect?100:40;S.profile.crystals=(S.profile.crystals||0)+(perfect?3:1);S.profile.ganonWins=(S.profile.ganonWins||0)+1;if(perfect)S.profile.perfect=(S.profile.perfect||0)+1}}
-      else if(perfect){bonus=20;S.profile.crystals=(S.profile.crystals||0)+1;S.profile.perfect=(S.profile.perfect||0)+1}
+      else if(medalOk){bonus=20;S.profile.crystals=(S.profile.crystals||0)+1;S.profile.perfect=(S.profile.perfect||0)+1}
       if(bonus){const rb=rank(earnedTotal()).name;S.profile.earned=earnedTotal()+bonus;rankUp(rb);S.profile.rubies=(S.profile.rubies||0)+bonus;r.rubies+=bonus}Store.meta('profile')}
     const played=r.defeat?r.queue.slice(0,r.i+1):r.queue;
     const lines=played.map((w,k)=>{const res=r.results[k]||{};return `<div class="wordline"><b>${esc(w.word)}</b><span>${(w.fr||[])[0]?esc(w.fr[0])+' · ':''}${res.first?'<span class="chip ok">first try</span>':res.revealed?'<span class="chip ko">to work on</span>':res.hints?'<span class="chip gold">with a hint 💡</span>':'<span class="chip gold">after a retry</span>'}${res.typo?' <span class="chip ko">✍️ spelling</span>':''}</span></div>`}).join('');
@@ -824,7 +830,7 @@ const Quiz={run:null,
       else if(perfect){title='Summit reached, perfect climb! ✦';sub='Legendary: +100 coins and three medals for your collection.'}
       else{title='Summit reached! ⛰️';sub='What a climb: +40 coins and a medal.'}}
     else{eyebrow=r.mode==='list'?'Expedition complete':r.mode==='spell'?"Scribe's Desk":'Revisit complete';title=perfect?'Perfect run! ✦':r.firstTry>=n*0.7?'Great expedition!':'Back at camp';
-      sub=perfect?'A medal for your collection, plus a 20 coin bonus.':'Words to work on will come first in Revisit.';
+      sub=medalOk?'A medal for your collection, plus a 20 coin bonus.':perfect?(r.mode==='spell'?'Every word spelled right! Medals are won on expeditions.':`Every word right! Medals start at ${PERFECT_MIN} words.`):'Words to work on will come first in Revisit.';
       if(typos)sub+=` ${typos} spelling slip${typos>1?'s':''}: ${typos>1?'they wait':'it waits'} for you at the Scribe's Desk.`}
     return `<section class="island ${r.ganon?'ganon':''}" style="--va:${v.va}">${banner(v,{sub:eyebrow})}
       <h1 class="title" style="margin-top:14px">${title}</h1><p class="sub">${sub}</p>
